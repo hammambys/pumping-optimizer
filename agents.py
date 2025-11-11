@@ -11,7 +11,7 @@ load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 # Initialize model
-groq_model = ChatGroq(
+llm = ChatGroq(
     model="llama-3.3-70b-versatile",
     temperature=0.0,
     max_tokens=300,
@@ -36,7 +36,7 @@ class MarketAgent:
         prompt = (
             f"{self.system}\n\nPrices (15-min slots): {prices}\nRespond with JSON only."
         )
-        text = groq_model.invoke([HumanMessage(content=prompt)]).content
+        text = llm.invoke([HumanMessage(content=prompt)]).content
         parsed = safe_parse_json(text)
         summary = parsed.get("notes", "") if isinstance(parsed, dict) else ""
         return AgentResult(
@@ -54,7 +54,7 @@ class WeatherAgent:
 
     def run(self, rainfall_forecast_mm):
         prompt = f"{self.system}\n\nRainfall (mm per 15min): {rainfall_forecast_mm}\nRespond with JSON only."
-        text = groq_model.invoke([HumanMessage(content=prompt)]).content
+        text = llm.invoke([HumanMessage(content=prompt)]).content
         parsed = safe_parse_json(text)
         return AgentResult(
             role="weather",
@@ -73,7 +73,7 @@ class ProcessAgent:
         prompt = (
             f"{self.system}\n\nState:\n{json.dumps(state)}\nRespond with JSON only."
         )
-        text = groq_model.invoke([HumanMessage(content=prompt)]).content
+        text = llm.invoke([HumanMessage(content=prompt)]).content
         parsed = safe_parse_json(text)
         return AgentResult(
             role="process",
@@ -86,6 +86,8 @@ class Coordinator:
     system = (
         "You are the Coordinator. You are given outputs from Market, Weather and Process agents (JSON). "
         "Create a 15-minute action decision: {'action':'increase'|'decrease'|'hold','target_speed_pct':0-100,'rationale':str}. Output JSON only."
+        "high prices encourage decreasing speed, low prices encourage increasing speed"
+        "heavy rain forecasts encourage increasing speed to avoid overflow, light rain encourages holding speed, no rain encourages decreasing speed"
     )
 
     def run(
@@ -95,7 +97,7 @@ class Coordinator:
         process_res: AgentResult,
     ):
         prompt = f"{self.system}\n\nMarket:\n{json.dumps(market_res.structured)}\n\nWeather:\n{json.dumps(weather_res.structured)}\n\nProcess:\n{json.dumps(process_res.structured)}\nRespond with JSON only."
-        text = groq_model.invoke([HumanMessage(content=prompt)]).content
+        text = llm.invoke([HumanMessage(content=prompt)]).content
         parsed = safe_parse_json(text)
         return parsed if isinstance(parsed, dict) else {"raw": text}
 
@@ -107,14 +109,19 @@ import re
 def safe_parse_json(text: str):
     if not isinstance(text, str):
         return {"raw": str(text)}
+
+    # find first {...} block
     match = re.search(r"\{.*\}", text, re.DOTALL)
+
     if match:
         candidate = match.group(0)
         try:
             return json.loads(candidate)
         except Exception:
             try:
+                # try single quotes
                 return json.loads(candidate.replace("'", '"'))
             except Exception:
+                # fallback
                 return {"raw": text}
     return {"raw": text}
